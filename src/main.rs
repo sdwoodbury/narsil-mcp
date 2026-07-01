@@ -335,9 +335,12 @@ async fn main() -> Result<()> {
         });
     }
 
-    // Always start the MCP server on stdio (for editor communication)
-    let server = mcp::McpServer::from_arc(engine, server_args.preset, server_args.socket_conn);
-    server.run().await?;
+    let transport = match server_args.socket_conn {
+        Some(path) => mcp::Transport::Socket(path),
+        None => mcp::Transport::Stdio,
+    };
+    let server = mcp::McpServer::from_arc(engine, server_args.preset);
+    server.run(transport).await?;
 
     Ok(())
 }

@@ -74,12 +74,19 @@ impl JsonRpcResponse {
     }
 }
 
+/// Transport used by the MCP server.
+pub enum Transport {
+    /// Communicate over stdin/stdout (default).
+    Stdio,
+    /// Communicate over a Unix domain socket (or named pipe on Windows).
+    Socket(PathBuf),
+}
+
 pub struct McpServer {
     engine: Arc<CodeIntelEngine>,
     tool_registry: ToolRegistry,
     config: ToolConfig,
     client_info: Arc<Mutex<Option<ClientInfo>>>,
-    socket_conn: Option<PathBuf>,
 }
 
 impl McpServer {
@@ -93,7 +100,7 @@ impl McpServer {
     /// let engine = CodeIntelEngine::with_options(path, repos, options).await?;
     /// let server = McpServer::new(engine);
     /// ```
-    pub fn new(engine: CodeIntelEngine, socket_conn: Option<PathBuf>) -> Self {
+    pub fn new(engine: CodeIntelEngine) -> Self {
         let config = ConfigLoader::new().load().unwrap_or_else(|e| {
             eprintln!("Warning: Failed to load config: {}. Using defaults.", e);
             // Return default config by loading it again
@@ -104,7 +111,6 @@ impl McpServer {
             tool_registry: ToolRegistry::new(),
             config,
             client_info: Arc::new(Mutex::new(None)),
-            socket_conn,
         }
     }
 
@@ -117,7 +123,6 @@ impl McpServer {
     pub fn from_arc(
         engine: Arc<CodeIntelEngine>,
         preset_override: Option<String>,
-        socket_conn: Option<PathBuf>,
     ) -> Self {
         let mut config = ConfigLoader::new().load().unwrap_or_else(|e| {
             eprintln!("Warning: Failed to load config: {}. Using defaults.", e);
@@ -134,11 +139,17 @@ impl McpServer {
             tool_registry: ToolRegistry::new(),
             config,
             client_info: Arc::new(Mutex::new(None)),
-            socket_conn,
         }
     }
 
-    pub async fn run(&self) -> Result<()> {
+    pub async fn run(&self, transport: Transport) -> Result<()> {
+        match transport {
+            Transport::Stdio => self.run_stdio().await,
+            Transport::Socket(path) => self.run_socket(path).await,
+        }
+    }
+
+    async fn run_stdio(&self) -> Result<()> {
         info!("MCP server starting on stdio");
 
         let stdin = tokio::io::stdin();
@@ -234,6 +245,11 @@ impl McpServer {
         }
 
         Ok(())
+    }
+
+    async fn run_socket(&self, _path: PathBuf) -> Result<()> {
+        // TODO: implement Unix domain socket (Mac/Linux) / named pipe (Windows) transport
+        anyhow::bail!("Socket transport is not yet implemented")
     }
 
     async fn handle_request(&self, request: JsonRpcRequest) -> JsonRpcResponse {
