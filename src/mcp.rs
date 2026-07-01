@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tracing::{debug, info};
 
 use crate::config::schema::ToolConfig;
@@ -120,10 +120,7 @@ impl McpServer {
     /// # Arguments
     /// * `engine` - The code intelligence engine
     /// * `preset_override` - Optional preset to override config file (from CLI --preset)
-    pub fn from_arc(
-        engine: Arc<CodeIntelEngine>,
-        preset_override: Option<String>,
-    ) -> Self {
+    pub fn from_arc(engine: Arc<CodeIntelEngine>, preset_override: Option<String>) -> Self {
         let mut config = ConfigLoader::new().load().unwrap_or_else(|e| {
             eprintln!("Warning: Failed to load config: {}. Using defaults.", e);
             ConfigLoader::new().default_config.clone()
@@ -247,9 +244,121 @@ impl McpServer {
         Ok(())
     }
 
+    #[cfg(unix)]
+    async fn run_socket(&self, path: PathBuf) -> Result<()> {
+        use std::fs;
+        use tokio::net::UnixListener;
+
+        if path.exists() {
+            info!("Removing existing socket file at {}", path.display());
+            fs::remove_file(&path)?;
+        }
+
+        let listener = UnixListener::bind(&path)?;
+        info!("MCP server listening on Unix socket: {}", path.display());
+
+        loop {
+            match listener.accept().await {
+                Ok((stream, _)) => {
+                    debug!("New client connected via Unix socket");
+                    if let Err(e) = self.handle_uds_connection(stream).await {
+                        tracing::error!("Socket connection error: {}", e);
+                    }
+                }
+                Err(e) => tracing::error!("Failed to accept UDS connection: {}", e),
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
     async fn run_socket(&self, _path: PathBuf) -> Result<()> {
-        // TODO: implement Unix domain socket (Mac/Linux) / named pipe (Windows) transport
-        anyhow::bail!("Socket transport is not yet implemented")
+        anyhow::bail!("Unix socket transport is not supported on this platform")
+    }
+
+    #[cfg(unix)]
+    async fn handle_uds_connection(&self, stream: tokio::net::UnixStream) -> Result<()> {
+        let (reader, mut writer) = stream.into_split();
+        let mut reader = BufReader::new(reader);
+        let mut line = String::new();
+
+        loop {
+            line.clear();
+            let bytes_read = reader.read_line(&mut line).await?;
+
+            if bytes_read == 0 {
+                info!("Client disconnected");
+                break;
+            }
+
+            if line.len() > MAX_MESSAGE_SIZE {
+                tracing::warn!(
+                    "Rejecting oversized message: {} bytes (max {})",
+                    line.len(),
+                    MAX_MESSAGE_SIZE
+                );
+                let error_response = json!({
+                    "jsonrpc": "2.0",
+                    "id": null,
+                    "error": {
+                        "code": -32600,
+                        "message": format!("Message too large: {} bytes exceeds {} byte limit", line.len(), MAX_MESSAGE_SIZE)
+                    }
+                });
+                let response_str = serde_json::to_string(&error_response)?;
+                writer
+                    .write_all(format!("{}\n", response_str).as_bytes())
+                    .await?;
+                writer.flush().await?;
+                continue;
+            }
+
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            debug!("Received: {}", trimmed);
+
+            let response = match serde_json::from_str::<JsonRpcRequest>(trimmed) {
+                Ok(request) => {
+                    if request.id.is_none() {
+                        debug!("Handling notification: {}", request.method);
+                        let _ = self.handle_request(request).await;
+                        continue;
+                    }
+                    self.handle_request(request).await
+                }
+                Err(e) => {
+                    if let Ok(raw) = serde_json::from_str::<Value>(trimmed) {
+                        if let Some(id) = raw.get("id").cloned() {
+                            if !id.is_null() {
+                                JsonRpcResponse::error(
+                                    Some(id),
+                                    -32700,
+                                    &format!("Parse error: {}", e),
+                                )
+                            } else {
+                                debug!("Parse error with null id, not responding: {}", e);
+                                continue;
+                            }
+                        } else {
+                            debug!("Parse error without id field, not responding: {}", e);
+                            continue;
+                        }
+                    } else {
+                        debug!("Complete parse error, not responding: {}", e);
+                        continue;
+                    }
+                }
+            };
+
+            let response_str = serde_json::to_string(&response)? + "\n";
+            debug!("Sending: {}", response_str.trim());
+            writer.write_all(response_str.as_bytes()).await?;
+            writer.flush().await?;
+        }
+
+        Ok(())
     }
 
     async fn handle_request(&self, request: JsonRpcRequest) -> JsonRpcResponse {
