@@ -139,6 +139,11 @@ struct ServerArgs {
     /// Only used when --graph is enabled and the graph feature is compiled in.
     #[arg(long, env = "NARSIL_GRAPH_PATH")]
     graph_path: Option<PathBuf>,
+
+    /// If set, connect to Narsil via a socket rather than stdio.
+    /// On Mac/Linux use a unix domain socket. on Windows use a pipe.
+    #[arg(long, env = "NARSIL_SOCKET_CONN")]
+    socket_conn: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -331,7 +336,7 @@ async fn main() -> Result<()> {
     }
 
     // Always start the MCP server on stdio (for editor communication)
-    let server = mcp::McpServer::from_arc(engine, server_args.preset);
+    let server = mcp::McpServer::from_arc(engine, server_args.preset, server_args.socket_conn);
     server.run().await?;
 
     Ok(())

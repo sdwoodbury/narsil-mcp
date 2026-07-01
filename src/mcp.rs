@@ -1,6 +1,7 @@
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tracing::{debug, info};
@@ -78,6 +79,7 @@ pub struct McpServer {
     tool_registry: ToolRegistry,
     config: ToolConfig,
     client_info: Arc<Mutex<Option<ClientInfo>>>,
+    socket_conn: Option<PathBuf>,
 }
 
 impl McpServer {
@@ -91,7 +93,7 @@ impl McpServer {
     /// let engine = CodeIntelEngine::with_options(path, repos, options).await?;
     /// let server = McpServer::new(engine);
     /// ```
-    pub fn new(engine: CodeIntelEngine) -> Self {
+    pub fn new(engine: CodeIntelEngine, socket_conn: Option<PathBuf>) -> Self {
         let config = ConfigLoader::new().load().unwrap_or_else(|e| {
             eprintln!("Warning: Failed to load config: {}. Using defaults.", e);
             // Return default config by loading it again
@@ -102,6 +104,7 @@ impl McpServer {
             tool_registry: ToolRegistry::new(),
             config,
             client_info: Arc::new(Mutex::new(None)),
+            socket_conn,
         }
     }
 
@@ -111,7 +114,11 @@ impl McpServer {
     /// # Arguments
     /// * `engine` - The code intelligence engine
     /// * `preset_override` - Optional preset to override config file (from CLI --preset)
-    pub fn from_arc(engine: Arc<CodeIntelEngine>, preset_override: Option<String>) -> Self {
+    pub fn from_arc(
+        engine: Arc<CodeIntelEngine>,
+        preset_override: Option<String>,
+        socket_conn: Option<PathBuf>,
+    ) -> Self {
         let mut config = ConfigLoader::new().load().unwrap_or_else(|e| {
             eprintln!("Warning: Failed to load config: {}. Using defaults.", e);
             ConfigLoader::new().default_config.clone()
@@ -127,6 +134,7 @@ impl McpServer {
             tool_registry: ToolRegistry::new(),
             config,
             client_info: Arc::new(Mutex::new(None)),
+            socket_conn,
         }
     }
 
